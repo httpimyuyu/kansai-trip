@@ -1,7 +1,7 @@
 // 資料層：把 Firestore 包成網頁使用的 db / assets 介面，並處理邀請碼、照片、備份
 (() => {
   const V = '13.5.1', CDN = `https://www.gstatic.com/firebasejs/${V}/`, KEY = 'trip-code';
-  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping'];
+  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping', 'spots'];
   const cfg = typeof firebaseConfig === 'object' ? firebaseConfig : {};
   const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }, del: k => { try { localStorage.removeItem(k) } catch {} } };
   const $ = s => document.querySelector(s), clean = s => String(s || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
@@ -78,6 +78,46 @@
   };
   window.claude = { use: async n => (await boot) ? ({ db, assets })[n] || null : null };
 
+  /* 票券夾：內容和檔案都在這台裝置上用密碼加密（AES-GCM），資料庫裡只有密文 */
+  const te = new TextEncoder(), td = new TextDecoder();
+  const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); return btoa(s) };
+  const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const derive = async (pw, salt, n) => crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: n }, await crypto.subtle.importKey('raw', te.encode(pw.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const enc = async (k, u) => { const iv = crypto.getRandomValues(new Uint8Array(12)); return { iv: b64(iv), ct: b64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, u))) } };
+  const dec = async (k, o) => new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un(o.iv) }, k, un(o.ct)));
+  // 「記住這台裝置」：只存不可匯出的金鑰，不存密碼
+  const idb = (mode, fn) => new Promise((ok, bad) => { const r = indexedDB.open('trip-vault', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => bad(r.error); r.onsuccess = () => { const d = r.result, t = d.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { d.close(); ok(q.result) }; t.onerror = () => { d.close(); bad(t.error) } } });
+  let vk = null, salt = '';
+  const keep = on => idb('readwrite', s => on ? s.put({ key: vk, salt }, code) : s.delete(code)).catch(() => {});
+  window.vault = {
+    async state() {
+      const s = await F.getDoc(at('meta/vault')); if (!s.exists()) { vk = null; return 'none' }
+      const v = s.data(); if (vk && salt === v.salt) return 'open';
+      vk = null; const m = await idb('readonly', st => st.get(code)).catch(() => null);
+      if (m?.salt === v.salt) { vk = m.key; salt = v.salt; return 'open' }
+      return 'locked';
+    },
+    async create(pw, remember) {
+      const s = crypto.getRandomValues(new Uint8Array(16)), n = 600000, k = await derive(pw, s, n), check = await enc(k, te.encode('ok')), v = { salt: b64(s), n, check };
+      await F.runTransaction(fs, async t => { const d = await t.get(at('meta/vault')); if (d.exists()) throw Error('exists'); t.set(at('meta/vault'), v) });
+      vk = k; salt = v.salt; await keep(remember);
+    },
+    async unlock(pw, remember) {
+      const v = (await F.getDoc(at('meta/vault'))).data(), k = await derive(pw, un(v.salt), v.n);
+      try { await dec(k, v.check) } catch { return false }
+      vk = k; salt = v.salt; await keep(remember); return true;
+    },
+    lock() { vk = null; return keep(false) },
+    seal: o => enc(vk, te.encode(JSON.stringify(o))),
+    open: async o => JSON.parse(td.decode(await dec(vk, o))),
+    async putFile(blob) { const id = 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); await soon(F.setDoc(at('files/' + id), await enc(vk, new Uint8Array(await blob.arrayBuffer())))); return id },
+    async getFile(id) { const s = await F.getDoc(at('files/' + id)); if (!s.exists()) throw Error('missing'); return new Blob([await dec(vk, s.data())], { type: 'image/jpeg' }) },
+    delFile: id => soon(F.deleteDoc(at('files/' + id))),
+    // 先把票券檔存進手機，沒網路也打得開
+    warm: () => F.getDocs(F.collection(fs, 'trips', code, 'files')).catch(() => {}),
+    async wipe() { for (const c of ['tickets', 'files']) { const l = []; (await F.getDocs(F.collection(fs, 'trips', code, c))).forEach(d => l.push(d.id)); for (const id of l) await F.deleteDoc(at(c + '/' + id)) } await F.deleteDoc(at('meta/vault')); vk = null; await keep(false) }
+  };
+
   /* 邀請、匯入、備份 */
   addEventListener('DOMContentLoaded', () => {
     const say = t => { $('#smsg').textContent = t };
@@ -102,7 +142,7 @@
       try {
         const out = {}, t = await F.getDoc(at('meta/trip')); if (t.exists()) out['meta/trip'] = t.data();
         for (const c of COLS) (await F.getDocs(F.collection(fs, 'trips', code, c))).forEach(d => out[c + '/' + d.id] = d.data());
-        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' })); a.download = 'trip-backup.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); say('備份已下載（不含照片）。');
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' })); a.download = 'trip-backup.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); say('備份已下載（不含照片和票券）。');
       } catch { say('備份失敗，請稍後再試。') }
     };
   });
