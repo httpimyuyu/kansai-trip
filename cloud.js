@@ -1,7 +1,7 @@
 // 資料層：把 Firestore 包成網頁使用的 db / assets 介面，並處理邀請碼、照片、備份
 (() => {
   const V = '13.5.1', CDN = `https://www.gstatic.com/firebasejs/${V}/`, KEY = 'trip-code';
-  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping', 'spots'];
+  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping', 'spots', 'people', 'diary'];
   const cfg = typeof firebaseConfig === 'object' ? firebaseConfig : {};
   const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }, del: k => { try { localStorage.removeItem(k) } catch {} } };
   const $ = s => document.querySelector(s), clean = s => String(s || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
@@ -60,6 +60,8 @@
     }
     return pics.get(id);
   };
+  // 匯出回憶錄前，等照片真的載入
+  window.loadPhoto = async id => { if (pics.get(id) && pics.get(id) !== BLANK) return true; try { const u = (await F.getDoc(at('photos/' + id))).data()?.url; if (!/^data:image\/jpeg;base64,/.test(u || '')) return false; pics.set(id, u); return true } catch { return false } };
   const assets = {
     async upload(blob) {
       const b = await createImageBitmap(blob); let side = 1280, q = .82, url;
