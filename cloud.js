@@ -1,7 +1,7 @@
 // 資料層：把 Firestore 包成網頁使用的 db / assets 介面，並處理邀請碼、照片、備份
 (() => {
   const V = '13.5.1', CDN = `https://www.gstatic.com/firebasejs/${V}/`, KEY = 'trip-code';
-  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping', 'spots', 'people', 'diary'];
+  const COLS = ['itinerary', 'categories', 'expenses', 'flights', 'stays', 'prep', 'packing', 'shopping', 'spots', 'people', 'diary', 'tasks', 'phrases'];
   const cfg = typeof firebaseConfig === 'object' ? firebaseConfig : {};
   const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }, del: k => { try { localStorage.removeItem(k) } catch {} } };
   const $ = s => document.querySelector(s), clean = s => String(s || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
